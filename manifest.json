@@ -1,0 +1,18 @@
+{
+  "id": "1645962937504425028",
+  "name": "MAKE + GOOGLE EXPORT",
+  "api": "1.0.0",
+  "documentAccess": "dynamic-page",
+  "main": "src/code.js",
+  "ui": "src/ui.html",
+  "editorType": ["figma"],
+  "networkAccess": {
+    "allowedDomains": [
+      "https://oauth2.googleapis.com",
+      "https://slides.googleapis.com",
+      "https://www.googleapis.com",
+      "https://api.imgbb.com"
+    ],
+    "reasoning": "Google Device Flow OAuth (oauth2.googleapis.com), Google Slides API (Slides mode), Google Drive API (both modes), ImgBB for Slides mode image hosting"
+  }
+}

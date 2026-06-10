@@ -1,0 +1,1664 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MAKE + GOOGLE EXPORT</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+
+  <!--
+    OAuth approach: manual implicit-grant popup flow.
+    Figma plugin iframes have a null origin, which Google rejects with the GIS
+    library. Instead we open a tiny callback page hosted on GitHub Pages. That
+    page extracts the token from the redirect URL and posts it back here.
+
+    SETUP REQUIRED — one-time:
+      1. Host callback.html (sibling file in this repo) on GitHub Pages.
+         The URL will be:  https://YOUR_USERNAME.github.io/YOUR_REPO/callback.html
+      2. In Google Cloud Console → APIs & Services → Credentials → your OAuth client:
+           Authorised JavaScript origins → add:  https://YOUR_USERNAME.github.io
+           Authorised redirect URIs      → add:  https://YOUR_USERNAME.github.io/YOUR_REPO/callback.html
+      3. Create a "TV and Limited Input Devices" OAuth client in Google Cloud Console
+         and paste its Client ID into GOOGLE_CLIENT_ID below.
+  -->
+
+  <style>
+    /* =========================================================================
+       RESET & CUSTOM PROPERTIES
+    ========================================================================= */
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    :root {
+      --bg:            #1e1e1e;
+      --surface:       #2a2a2a;
+      --surface-alt:   #242424;
+      --border:        #3a3a3a;
+      --text:          #e0e0e0;
+      --text-muted:    #888;
+      --text-dim:      #555;
+      --accent:        #fef317;
+      --accent-hover:  #fff176;
+      --accent-dim:    rgba(254, 243, 23, 0.4);
+      --accent-text:   #111;
+      --error:         #f05b5b;
+      --success:       #3dbe7a;
+      --radius:        6px;
+      --font-brand:    'MC SAATCHI DIGITAL', 'Arial Black', 'Impact', sans-serif;
+      --font-body:     'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+
+    html, body {
+      background:  var(--bg);
+      color:       var(--text);
+      font-family: var(--font-body);
+      font-size:   12px;
+      line-height: 1.5;
+      height:      100%;
+    }
+
+    /* =========================================================================
+       LAYOUT
+    ========================================================================= */
+    #app {
+      display:        flex;
+      flex-direction: column;
+      height:         100vh;
+      padding:        14px 16px;
+      gap:            14px;
+      overflow-y:     auto;
+    }
+
+    /* =========================================================================
+       HEADER
+    ========================================================================= */
+    .header {
+      display:         flex;
+      align-items:     center;
+      justify-content: space-between;
+      padding-bottom:  12px;
+      border-bottom:   1px solid var(--border);
+      flex-shrink:     0;
+    }
+
+    .header-title {
+      font-family:    var(--font-brand);
+      font-size:      25px;
+      font-weight:    400;
+      letter-spacing: 0;
+      color:          var(--text);
+    }
+
+    .auth-indicator {
+      display:     flex;
+      align-items: center;
+      gap:         5px;
+      font-size:   11px;
+      color:       var(--text-dim);
+    }
+
+    .auth-dot {
+      width:         6px;
+      height:        6px;
+      border-radius: 50%;
+      background:    var(--text-dim);
+      flex-shrink:   0;
+      transition:    background 0.2s;
+    }
+
+    .auth-dot.signed-in { background: var(--success); }
+    #auth-label.signed-in { color: var(--text-muted); }
+
+    /* =========================================================================
+       SECTION LABEL
+    ========================================================================= */
+    .section-label {
+      font-family:    var(--font-body);
+      font-size:      10.5px;
+      font-weight:    600;
+      color:          var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom:  6px;
+    }
+
+    /* =========================================================================
+       MODE TOGGLE
+    ========================================================================= */
+    .mode-toggle {
+      display:       flex;
+      background:    var(--surface);
+      border:        1px solid var(--border);
+      border-radius: var(--radius);
+      padding:       3px;
+      gap:           3px;
+      flex-shrink:   0;
+    }
+
+    .mode-btn {
+      flex:           1;
+      padding:        6px 10px;
+      border-radius:  0;
+      background:     transparent;
+      border:         none;
+      color:          var(--accent);
+      font-family:    var(--font-brand);
+      font-size:      18px;
+      font-weight:    400;
+      letter-spacing: 0.02em;
+      cursor:        pointer;
+      transition:    background 0.15s, color 0.15s;
+      white-space:   nowrap;
+    }
+
+    .mode-btn.active {
+      background:    var(--accent);
+      color:         var(--accent-text);
+      border-radius: 0;
+    }
+
+    /* =========================================================================
+       FRAME LIST
+    ========================================================================= */
+    .frame-list-wrap { flex-shrink: 0; }
+
+    .frame-list {
+      background:    var(--surface);
+      border:        1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-y:    auto;
+      max-height:    160px;
+    }
+
+    .frame-item {
+      display:         flex;
+      align-items:     center;
+      justify-content: space-between;
+      padding:         7px 10px;
+      border-bottom:   1px solid var(--border);
+    }
+
+    .frame-item:last-child { border-bottom: none; }
+
+    .frame-name {
+      font-size:     11.5px;
+      color:         var(--text);
+      overflow:      hidden;
+      text-overflow: ellipsis;
+      white-space:   nowrap;
+      max-width:     260px;
+    }
+
+    .frame-dims {
+      font-size:   10.5px;
+      color:       var(--text-dim);
+      white-space: nowrap;
+      margin-left: 10px;
+      flex-shrink: 0;
+    }
+
+    .frame-list-empty {
+      padding:    24px 16px;
+      text-align: center;
+      color:      var(--text-muted);
+      font-size:  12px;
+    }
+
+    /* =========================================================================
+       INPUT
+    ========================================================================= */
+    .input-wrap { flex-shrink: 0; }
+
+    input[type="text"] {
+      background:    var(--surface);
+      border:        1px solid var(--border);
+      border-radius: var(--radius);
+      color:         var(--text);
+      font-family:   var(--font-body);
+      font-size:     12px;
+      padding:       8px 10px;
+      width:         100%;
+      outline:       none;
+      transition:    border-color 0.15s;
+    }
+
+    input[type="text"]:focus { border-color: var(--accent); }
+    input[type="text"]::placeholder { color: var(--text-dim); }
+
+    /* =========================================================================
+       BUTTONS
+    ========================================================================= */
+    .btn {
+      display:         inline-flex;
+      align-items:     center;
+      justify-content: center;
+      gap:             6px;
+      padding:         9px 16px;
+      border-radius:   0;
+      font-family:     var(--font-body);
+      font-size:       12px;
+      font-weight:     600;
+      cursor:          pointer;
+      border:          none;
+      text-decoration: none;
+      transition:      background 0.15s, opacity 0.15s;
+      white-space:     nowrap;
+    }
+
+    .btn-primary {
+      background:    var(--accent);
+      color:          var(--accent-text);
+      font-family:    var(--font-brand);
+      font-size:      18px;
+      font-weight:    400;
+      letter-spacing: 0.02em;
+      width:          100%;
+      border:         none;
+      border-radius:  0;
+    }
+
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+
+    .btn-primary:disabled {
+      background: var(--accent-dim);
+      opacity:    1;
+      cursor:     not-allowed;
+    }
+
+    .btn-secondary {
+      background:    var(--surface);
+      color:          var(--accent);
+      font-family:    var(--font-brand);
+      font-size:      18px;
+      font-weight:    400;
+      letter-spacing: 0.02em;
+      border:         1px solid var(--border);
+      border-radius:  0;
+    }
+
+    .btn-secondary:hover { background: var(--surface-alt); }
+
+    .btn:disabled {
+      opacity: 0.4;
+      cursor:  not-allowed;
+    }
+
+    /* =========================================================================
+       SIGN-IN PROMPT STATE
+    ========================================================================= */
+    .signin-section {
+      display:        none;
+      flex-direction: column;
+      gap:            10px;
+      padding:        16px;
+      background:     var(--surface);
+      border:         1px solid var(--border);
+      border-radius:  var(--radius);
+    }
+
+    .signin-section.visible { display: flex; }
+
+    .signin-step {
+      font-size:   11.5px;
+      color:       var(--text);
+      font-weight: 600;
+      line-height: 1.5;
+    }
+
+    .signin-step span {
+      display:       inline-block;
+      width:         18px;
+      height:        18px;
+      border-radius: 50%;
+      background:    var(--accent);
+      color:         var(--accent-text);
+      font-size:     10px;
+      font-weight:   700;
+      text-align:    center;
+      line-height:   18px;
+      margin-right:  6px;
+      flex-shrink:   0;
+    }
+
+    .signin-divider {
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 2px 0;
+    }
+
+    .device-code-wrap {
+      display:        flex;
+      flex-direction: column;
+      align-items:    center;
+      gap:            8px;
+    }
+
+    .device-code {
+      font-family:   monospace;
+      font-size:     22px;
+      font-weight:   700;
+      letter-spacing: 0.12em;
+      color:         var(--text);
+      background:    var(--surface-alt);
+      border:        1px solid var(--border);
+      border-radius: var(--radius);
+      padding:       10px 20px;
+      user-select:   all;
+      text-align:    center;
+    }
+
+    .device-status {
+      font-size:   11px;
+      color:       var(--text-muted);
+      text-align:  center;
+      line-height: 1.5;
+    }
+
+    /* =========================================================================
+       PROGRESS STATE
+    ========================================================================= */
+    .progress-section {
+      display:        none;
+      flex-direction: column;
+      gap:            10px;
+      padding:        16px;
+      background:     var(--surface);
+      border:         1px solid var(--border);
+      border-radius:  var(--radius);
+    }
+
+    .progress-section.visible { display: flex; }
+
+    .progress-label {
+      font-size:   12px;
+      color:       var(--text);
+      text-align:  center;
+      font-weight: 500;
+    }
+
+    .progress-track {
+      background:    #333;
+      border-radius: 3px;
+      height:        4px;
+      width:         100%;
+      overflow:      hidden;
+    }
+
+    .progress-fill {
+      background:    var(--accent);
+      height:        100%;
+      border-radius: 3px;
+      width:         0%;
+      transition:    width 0.3s ease;
+    }
+
+    .progress-detail {
+      font-size:  10.5px;
+      color:      var(--text-muted);
+      text-align: center;
+      min-height: 1.4em;
+    }
+
+    /* =========================================================================
+       DONE STATE
+    ========================================================================= */
+    .done-section {
+      display:        none;
+      flex-direction: column;
+      gap:            10px;
+      padding:        16px;
+      background:     var(--surface);
+      border:         1px solid var(--border);
+      border-radius:  var(--radius);
+    }
+
+    .done-section.visible { display: flex; }
+
+    .done-check {
+      font-size:   22px;
+      text-align:  center;
+      line-height: 1;
+    }
+
+    .done-title {
+      font-size:   13px;
+      font-weight: 600;
+      text-align:  center;
+      color:       var(--success);
+    }
+
+    .done-url {
+      font-size:   10px;
+      color:       var(--text-dim);
+      word-break:  break-all;
+      text-align:  center;
+      padding:     6px 8px;
+      background:  var(--surface-alt);
+      border:      1px solid var(--border);
+      border-radius: 4px;
+      font-family: monospace;
+    }
+
+    .done-actions {
+      display: flex;
+      gap:     8px;
+    }
+
+    .done-actions .btn { flex: 1; }
+
+    /* =========================================================================
+       ERROR STATE
+    ========================================================================= */
+    .error-section {
+      display:       none;
+      padding:       12px;
+      background:    rgba(240, 91, 91, 0.08);
+      border:        1px solid rgba(240, 91, 91, 0.25);
+      border-radius: var(--radius);
+    }
+
+    .error-section.visible { display: block; }
+
+    .error-title {
+      font-size:     11.5px;
+      font-weight:   600;
+      color:         var(--error);
+      margin-bottom: 5px;
+    }
+
+    .error-message {
+      font-size:     11px;
+      color:         var(--text-muted);
+      margin-bottom: 10px;
+      word-break:    break-word;
+    }
+
+    /* =========================================================================
+       SCALE CHECKBOX
+    ========================================================================= */
+    .scale-section { flex-shrink: 0; }
+
+    .scale-label {
+      display:     flex;
+      align-items: center;
+      gap:         8px;
+      font-size:   12px;
+      color:       var(--text);
+      cursor:      pointer;
+      user-select: none;
+    }
+
+    .scale-label input[type="checkbox"] {
+      width:        14px;
+      height:       14px;
+      accent-color: var(--accent);
+      cursor:       pointer;
+      flex-shrink:  0;
+    }
+
+    .scale-hint {
+      font-size:   10.5px;
+      color:       var(--text-dim);
+      margin-top:  5px;
+      line-height: 1.5;
+    }
+
+    /* =========================================================================
+       DONE — LINK BLOCKS
+    ========================================================================= */
+    .done-link-block {
+      display:        flex;
+      flex-direction: column;
+      gap:            6px;
+    }
+  </style>
+</head>
+
+<body>
+<div id="app">
+
+  <!-- =========================================================================
+       HEADER
+  ========================================================================= -->
+  <header class="header">
+    <span class="header-title">MAKE + GOOGLE EXPORT</span>
+    <div class="auth-indicator">
+      <div class="auth-dot" id="auth-dot"></div>
+      <span id="auth-label">Not signed in</span>
+    </div>
+  </header>
+
+  <!-- =========================================================================
+       FRAME LIST  (hidden during export / done / error)
+  ========================================================================= -->
+  <div class="frame-list-wrap" id="frames-section">
+    <div class="section-label" id="frame-count-label">No frames selected</div>
+    <div class="frame-list" id="frame-list">
+      <div class="frame-list-empty">
+        Select one or more frames in Figma to get started.
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       MODE TOGGLE  (hidden during export / done / error)
+  ========================================================================= -->
+  <div class="mode-toggle" id="mode-section">
+    <button class="mode-btn active" id="mode-slides">Google Slides</button>
+    <button class="mode-btn"        id="mode-drive">Drive PNGs</button>
+  </div>
+
+  <!-- =========================================================================
+       DECK TITLE INPUT  (Slides mode only, hidden during export / done / error)
+  ========================================================================= -->
+  <div class="input-wrap" id="title-section">
+    <div class="section-label">Deck title</div>
+    <input type="text" id="deck-title" placeholder="My Presentation" />
+  </div>
+
+  <!-- =========================================================================
+       SCALE OPTION  (hidden during export / done / error)
+  ========================================================================= -->
+  <div class="scale-section" id="scale-section">
+    <label class="scale-label">
+      <input type="checkbox" id="scale-checkbox">
+      Export at 2× scale
+    </label>
+    <p class="scale-hint">For static social and digital display assets. Leave unchecked for DOOH, HTML banners, and video.</p>
+  </div>
+
+  <!-- =========================================================================
+       EXPORT BUTTON  (hidden during export / done / error)
+  ========================================================================= -->
+  <div id="action-section">
+    <button class="btn btn-primary" id="export-btn" disabled>
+      Sign in with Google &amp; Export
+    </button>
+  </div>
+
+  <!-- =========================================================================
+       SIGN-IN PROMPT  (visible during signing-in phase)
+  ========================================================================= -->
+  <div class="signin-section" id="signin-section">
+    <div class="device-code-wrap">
+      <div class="section-label" style="margin-bottom:0;">Your sign-in code</div>
+      <div class="device-code" id="device-code">——————</div>
+      <button class="btn btn-secondary" id="copy-code-btn" style="padding:6px 14px;font-size:11px;">Copy Code</button>
+    </div>
+    <a class="btn btn-primary" id="signin-link" href="#" target="_blank">
+      Open accounts.google.com/device ↗
+    </a>
+    <div class="device-status" id="device-status">Enter the code above on that page, then sign in with Google.</div>
+  </div>
+
+  <!-- =========================================================================
+       PROGRESS  (visible while exporting / uploading / building)
+  ========================================================================= -->
+  <div class="progress-section" id="progress-section">
+    <div class="progress-label"  id="progress-label">Starting…</div>
+    <div class="progress-track">
+      <div class="progress-fill" id="progress-fill"></div>
+    </div>
+    <div class="progress-detail" id="progress-detail"></div>
+  </div>
+
+  <!-- =========================================================================
+       DONE
+  ========================================================================= -->
+  <div class="done-section" id="done-section">
+    <div class="done-check">✓</div>
+    <div class="done-title" id="done-title">Done!</div>
+
+    <!-- Slides mode result -->
+    <div id="done-slides-block">
+      <div class="done-link-block">
+        <div class="section-label">Google Slides</div>
+        <div class="done-url" id="done-slides-url"></div>
+        <div class="done-actions">
+          <a class="btn btn-primary"   id="open-deck-btn"  href="#" target="_blank">Open</a>
+          <button class="btn btn-secondary" id="copy-link-btn">Copy Link</button>
+        </div>
+      </div>
+
+      <div class="done-link-block" id="slides-folder-block" style="display:none;margin-top:10px;">
+        <div class="section-label">Drive Folder</div>
+        <div class="done-url" id="done-slides-folder-url"></div>
+        <div class="done-actions">
+          <a class="btn btn-secondary" id="open-slides-folder-btn" href="#" target="_blank">Open Folder</a>
+          <button class="btn btn-secondary" id="copy-slides-folder-btn">Copy Link</button>
+        </div>
+      </div>
+
+      <button class="btn btn-secondary" id="pptx-btn" style="width:100%;margin-top:4px;">
+        Download as PowerPoint
+      </button>
+    </div>
+
+    <!-- Drive PNGs mode result -->
+    <div id="done-drive-block" style="display:none;">
+      <div class="done-link-block">
+        <div class="section-label">Google Drive Folder</div>
+        <div class="done-url" id="done-drive-folder-url"></div>
+        <div class="done-actions">
+          <a class="btn btn-primary" id="open-drive-folder-btn" href="#" target="_blank">Open Folder</a>
+          <button class="btn btn-secondary" id="copy-drive-folder-btn">Copy Link</button>
+        </div>
+      </div>
+    </div>
+
+    <button class="btn btn-secondary" id="export-another-btn" style="width:100%;margin-top:4px;">
+      Export Another
+    </button>
+  </div>
+
+  <!-- =========================================================================
+       ERROR
+  ========================================================================= -->
+  <div class="error-section" id="error-section">
+    <div class="error-title"   id="error-title">Export failed</div>
+    <div class="error-message" id="error-message"></div>
+    <button class="btn btn-secondary" id="retry-btn" style="width:100%;">
+      Try Again
+    </button>
+  </div>
+
+</div><!-- /#app -->
+
+<!-- ===========================================================================
+     JAVASCRIPT
+=========================================================================== -->
+<script>
+// =============================================================================
+// SETUP — fill these in before running the plugin
+// =============================================================================
+
+// Get a free API key at https://api.imgbb.com/ (used by Slides mode only)
+const IMGBB_API_KEY = 'bb272b6e405e7b1bc4ea35a6d4c7d0f6';
+
+// Create at console.cloud.google.com → APIs & Services → Credentials
+// Type: OAuth 2.0 Client ID → TV and Limited Input Devices
+// Both values are shown after creating the client (click the pencil/edit icon).
+const GOOGLE_CLIENT_ID     = '317764710498-oeqg4dkd6iir5n4qajqqtdlr5e5mckff.apps.googleusercontent.com';
+const GOOGLE_CLIENT_SECRET = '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';
+
+// drive.file covers all operations: create/edit Slides, upload PNGs, export PPTX,
+// manage Drive folders. The presentations scope is blocked by device flow anyway.
+const GOOGLE_SCOPES = 'https://www.googleapis.com/auth/drive.file';
+
+// Google Device Authorization Grant endpoints — no relay or hosting needed.
+const GOOGLE_DEVICE_URL = 'https://oauth2.googleapis.com/device/code';
+const GOOGLE_TOKEN_URL  = 'https://oauth2.googleapis.com/token';
+
+// =============================================================================
+// SLIDE GEOMETRY CONSTANTS  (Slides mode)
+// =============================================================================
+
+// Google Slides uses EMU. Standard 16:9: 720pt × 405pt = 9144000 × 5143500 EMU.
+const SLIDE_W   = 9144000;
+const SLIDE_H   = 5143500;
+const CAPTION_H = 457200;  // 36pt caption bar at the bottom of each slide
+
+// =============================================================================
+// STATE
+// =============================================================================
+
+const state = {
+  frames:         [],       // [{ id, name, width, height }] — from code.js
+  fileName:       '',       // Figma root file name
+  accessToken:    null,     // Google OAuth bearer token
+  phase:          'idle',
+  exportMode:     'slides', // 'slides' | 'drive'
+  exportedFrames: [],       // { frameName, width, height, bytes }
+  imgbbUrls:      [],       // { frameName, width, height, url } — Slides mode only
+  deckUrl:        '',       // Google Slides edit URL — Slides mode only
+  folderUrl:      '',       // Drive folder URL — both modes
+  presentationId: null,     // Slides presentation ID — Slides mode only
+  folderId:       null,     // Drive folder ID — persisted, reused across exports
+  exportScale:    1,        // 1 or 2
+};
+
+// =============================================================================
+// DOM REFERENCES
+// =============================================================================
+
+const el = id => document.getElementById(id);
+
+const dom = {
+  authDot:              el('auth-dot'),
+  authLabel:            el('auth-label'),
+  frameCountLabel:      el('frame-count-label'),
+  frameList:            el('frame-list'),
+  framesSection:        el('frames-section'),
+  modeSection:          el('mode-section'),
+  modeSlides:           el('mode-slides'),
+  modeDrive:            el('mode-drive'),
+  titleSection:         el('title-section'),
+  deckTitle:            el('deck-title'),
+  scaleSection:         el('scale-section'),
+  scaleCheckbox:        el('scale-checkbox'),
+  actionSection:        el('action-section'),
+  exportBtn:            el('export-btn'),
+  signinSection:        el('signin-section'),
+  deviceCode:           el('device-code'),
+  deviceStatus:         el('device-status'),
+  copyCodeBtn:          el('copy-code-btn'),
+  signinLink:           el('signin-link'),
+  progressSection:      el('progress-section'),
+  progressLabel:        el('progress-label'),
+  progressFill:         el('progress-fill'),
+  progressDetail:       el('progress-detail'),
+  doneSection:          el('done-section'),
+  doneTitle:            el('done-title'),
+  doneSlidesBlock:      el('done-slides-block'),
+  doneSlidesUrl:        el('done-slides-url'),
+  openDeckBtn:          el('open-deck-btn'),
+  copyLinkBtn:          el('copy-link-btn'),
+  slidesFolderBlock:    el('slides-folder-block'),
+  doneSlidesFolder:     el('done-slides-folder-url'),
+  openSlidesFolderBtn:  el('open-slides-folder-btn'),
+  copySlidesFolderBtn:  el('copy-slides-folder-btn'),
+  pptxBtn:              el('pptx-btn'),
+  doneDriveBlock:       el('done-drive-block'),
+  doneDriveFolderUrl:   el('done-drive-folder-url'),
+  openDriveFolderBtn:   el('open-drive-folder-btn'),
+  copyDriveFolderBtn:   el('copy-drive-folder-btn'),
+  exportAnotherBtn:     el('export-another-btn'),
+  errorSection:         el('error-section'),
+  errorTitle:           el('error-title'),
+  errorMessage:         el('error-message'),
+  retryBtn:             el('retry-btn'),
+};
+
+// =============================================================================
+// UI HELPERS
+// =============================================================================
+
+function setVisible(element, show) {
+  element.classList.toggle('visible', show);
+}
+
+function setPhase(phase) {
+  state.phase = phase;
+
+  const idle      = phase === 'idle';
+  const signingIn = phase === 'signing-in';
+  const busy      = phase === 'exporting' || phase === 'uploading' || phase === 'building';
+  const done      = phase === 'done';
+  const error     = phase === 'error';
+
+  dom.framesSection.style.display = idle ? '' : 'none';
+  dom.modeSection.style.display   = idle ? '' : 'none';
+  dom.scaleSection.style.display  = idle ? '' : 'none';
+  dom.actionSection.style.display = idle ? '' : 'none';
+  // title-section visibility is also controlled by renderModeUI — only shown in Slides mode
+  dom.titleSection.style.display  = (idle && state.exportMode === 'slides') ? '' : 'none';
+
+  setVisible(dom.signinSection,   signingIn);
+  setVisible(dom.progressSection, busy);
+  setVisible(dom.doneSection,     done);
+  setVisible(dom.errorSection,    error);
+}
+
+function setProgress(label, current, total, detail) {
+  dom.progressLabel.textContent  = label;
+  dom.progressFill.style.width   = total > 0 ? Math.round((current / total) * 100) + '%' : '0%';
+  dom.progressDetail.textContent = detail || '';
+}
+
+function renderFrameList() {
+  const { frames } = state;
+
+  dom.frameCountLabel.textContent = frames.length === 0
+    ? 'No frames selected'
+    : frames.length === 1 ? '1 frame selected' : frames.length + ' frames selected';
+
+  dom.exportBtn.disabled    = frames.length === 0;
+  dom.exportBtn.textContent = state.accessToken
+    ? (state.exportMode === 'slides' ? 'Export to Google Slides' : 'Export PNGs to Drive')
+    : 'Sign in with Google & Export';
+
+  dom.frameList.innerHTML = '';
+
+  if (frames.length === 0) {
+    dom.frameList.innerHTML = '<div class="frame-list-empty">Select one or more frames in Figma to get started.</div>';
+    return;
+  }
+
+  frames.forEach(function(f) {
+    const item = document.createElement('div');
+    item.className = 'frame-item';
+    item.innerHTML =
+      '<span class="frame-name" title="' + escHtml(f.name) + '">' + escHtml(f.name) + '</span>' +
+      '<span class="frame-dims">' + f.width + ' × ' + f.height + '</span>';
+    dom.frameList.appendChild(item);
+  });
+}
+
+function renderAuthUI() {
+  const signedIn = !!state.accessToken;
+  dom.authDot.classList.toggle('signed-in', signedIn);
+  dom.authLabel.classList.toggle('signed-in', signedIn);
+  dom.authLabel.textContent = signedIn ? 'Signed in' : 'Not signed in';
+  if (state.phase === 'idle') {
+    dom.exportBtn.textContent = signedIn
+      ? (state.exportMode === 'slides' ? 'Export to Google Slides' : 'Export PNGs to Drive')
+      : 'Sign in with Google & Export';
+  }
+}
+
+function renderModeUI() {
+  const isSlides = state.exportMode === 'slides';
+  dom.modeSlides.classList.toggle('active', isSlides);
+  dom.modeDrive.classList.toggle('active', !isSlides);
+  // Only show deck title in Slides mode when idle
+  if (state.phase === 'idle') {
+    dom.titleSection.style.display = isSlides ? '' : 'none';
+  }
+  renderAuthUI();
+}
+
+function showError(step, message) {
+  setPhase('error');
+  dom.errorTitle.textContent   = 'Failed: ' + step;
+  dom.errorMessage.textContent = message;
+}
+
+function escHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// =============================================================================
+// UTILITY — Uint8Array → base64
+// =============================================================================
+
+function uint8ToBase64(bytes) {
+  const CHUNK  = 8192;
+  let   binary = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+// =============================================================================
+// GOOGLE OAUTH — Device Authorization Grant (device flow)
+// =============================================================================
+
+function sleep(ms) {
+  return new Promise(function(resolve) { setTimeout(resolve, ms); });
+}
+
+async function requestGoogleToken() {
+  // ── Step 1: Request a device code from Google ─────────────────────────────
+  var deviceResp = await fetch(GOOGLE_DEVICE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'client_id=' + encodeURIComponent(GOOGLE_CLIENT_ID) +
+          '&scope='     + encodeURIComponent(GOOGLE_SCOPES),
+  });
+
+  if (!deviceResp.ok) {
+    var err = await deviceResp.json().catch(function() { return {}; });
+    throw new Error('Could not start sign-in: ' + ((err.error_description || err.error) || deviceResp.statusText));
+  }
+
+  var device = await deviceResp.json();
+  // device = { device_code, user_code, verification_url, expires_in, interval }
+
+  // ── Step 2: Show the code to the user ────────────────────────────────────
+  dom.deviceCode.textContent = device.user_code;
+  dom.signinLink.href        = device.verification_url;
+  dom.deviceStatus.textContent = 'Enter the code above, then sign in with Google.';
+
+  // Wire up the Copy Code button
+  dom.copyCodeBtn.onclick = function() {
+    copyToClipboard(device.user_code, dom.copyCodeBtn, 'Copy Code');
+  };
+
+  // ── Step 3: Poll for the token ────────────────────────────────────────────
+  var interval  = (device.interval || 5) + 1;  // +1 s buffer to avoid rate-limiting
+  var expiresAt = Date.now() + (device.expires_in || 1800) * 1000;
+
+  while (Date.now() < expiresAt) {
+    await sleep(interval * 1000);
+
+    var tokenResp = await fetch(GOOGLE_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'client_id='     + encodeURIComponent(GOOGLE_CLIENT_ID) +
+            '&client_secret=' + encodeURIComponent(GOOGLE_CLIENT_SECRET) +
+            '&device_code='   + encodeURIComponent(device.device_code) +
+            '&grant_type=urn:ietf:params:oauth:grant-type:device_code',
+    });
+
+    var tokenData = await tokenResp.json().catch(function() { return {}; });
+
+    if (tokenData.access_token) {
+      dom.deviceStatus.textContent = 'Signed in!';
+      return tokenData.access_token;
+    }
+
+    if (tokenData.error === 'authorization_pending') {
+      dom.deviceStatus.textContent = 'Waiting for you to authorise in the browser…';
+      continue;
+    }
+
+    if (tokenData.error === 'slow_down') {
+      interval += 5;
+      continue;
+    }
+
+    if (tokenData.error === 'expired_token') {
+      throw new Error('The sign-in code expired. Please try again.');
+    }
+
+    if (tokenData.error === 'access_denied') {
+      throw new Error('Sign-in was cancelled. Please try again.');
+    }
+
+    // Any other error
+    throw new Error('Sign-in error: ' + (tokenData.error_description || tokenData.error || 'unknown'));
+  }
+
+  throw new Error('Sign-in code expired. Please try again.');
+}
+
+// =============================================================================
+// IMGBB UPLOAD  (Slides mode — images need public URLs for the Slides API)
+// =============================================================================
+
+async function uploadToImgBB(base64, name) {
+  const body = new URLSearchParams({
+    key:   IMGBB_API_KEY,
+    name:  name,
+    image: base64,
+  });
+
+  const resp = await fetch('https://api.imgbb.com/1/upload', { method: 'POST', body });
+
+  if (!resp.ok) {
+    throw new Error('ImgBB upload failed (HTTP ' + resp.status + '): ' + resp.statusText);
+  }
+
+  const json = await resp.json();
+
+  if (!json.success) {
+    const detail = (json.error && json.error.message) ? json.error.message : JSON.stringify(json.error) || 'unknown error';
+    throw new Error('ImgBB API error: ' + detail);
+  }
+
+  return json.data.url;
+}
+
+// =============================================================================
+// GOOGLE DRIVE — direct PNG upload  (Drive mode)
+// =============================================================================
+
+async function uploadPngToDrive(bytes, filename, folderId) {
+  const metadata = JSON.stringify({ name: filename + '.png', parents: [folderId] });
+  const boundary = 'make_slides_export_boundary';
+
+  const header = [
+    '--' + boundary,
+    'Content-Type: application/json; charset=UTF-8',
+    '',
+    metadata,
+    '--' + boundary,
+    'Content-Type: image/png',
+    '',
+    '',
+  ].join('\r\n');
+
+  const footer      = '\r\n--' + boundary + '--';
+  const headerBytes = new TextEncoder().encode(header);
+  const footerBytes = new TextEncoder().encode(footer);
+  const body        = new Blob([headerBytes, bytes, footerBytes]);
+
+  const resp = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Bearer ' + state.accessToken,
+        'Content-Type':  'multipart/related; boundary="' + boundary + '"',
+      },
+      body,
+    }
+  );
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(function() { return {}; });
+    throw new Error('Drive upload failed: ' + (err.error && err.error.message ? err.error.message : resp.statusText));
+  }
+
+  return resp.json();
+}
+
+// =============================================================================
+// GOOGLE SLIDES API  (Slides mode)
+// =============================================================================
+
+async function createPresentation(title) {
+  const resp = await fetch('https://slides.googleapis.com/v1/presentations', {
+    method: 'POST',
+    headers: {
+      'Authorization': 'Bearer ' + state.accessToken,
+      'Content-Type':  'application/json',
+    },
+    body: JSON.stringify({
+      title,
+      pageSize: {
+        width:  { magnitude: SLIDE_W, unit: 'EMU' },
+        height: { magnitude: SLIDE_H, unit: 'EMU' },
+      },
+    }),
+  });
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(function() { return {}; });
+    throw new Error('Could not create presentation: ' + (err.error && err.error.message ? err.error.message : resp.statusText));
+  }
+
+  const data = await resp.json();
+  return { presentationId: data.presentationId, firstSlideId: data.slides[0].objectId };
+}
+
+function calcImageLayout(imgW, imgH) {
+  // 1 Figma logical pixel = 1pt = 12700 EMU
+  var trueW = imgW * 12700;
+  var trueH = imgH * 12700;
+  var w, h;
+
+  if (trueW <= SLIDE_W && trueH <= SLIDE_H) {
+    // Frame fits at its real size — render it at true dimensions
+    w = trueW;
+    h = trueH;
+  } else {
+    // Frame is larger than the slide — scale down to fit (letterbox / pillarbox)
+    var slideRatio = SLIDE_W / SLIDE_H;
+    var imgRatio   = imgW / imgH;
+    if (imgRatio > slideRatio) {
+      w = SLIDE_W;
+      h = Math.round(SLIDE_W / imgRatio);
+    } else {
+      h = SLIDE_H;
+      w = Math.round(SLIDE_H * imgRatio);
+    }
+  }
+
+  return {
+    x: Math.round((SLIDE_W - w) / 2),
+    y: Math.round((SLIDE_H - h) / 2),
+    w: w,
+    h: h,
+  };
+}
+
+function buildBatchRequests(firstSlideId, frames) {
+  const requests = [];
+
+  frames.forEach(function(frame, i) {
+    const slideId   = i === 0 ? firstSlideId : 'slide_' + i;
+    const imageId   = 'image_' + i;
+    const captionId = 'caption_' + i;
+
+    if (i > 0) {
+      requests.push({
+        createSlide: {
+          objectId:       slideId,
+          insertionIndex: i,
+          slideLayoutReference: { predefinedLayout: 'BLANK' },
+        },
+      });
+    }
+
+    requests.push({
+      updatePageProperties: {
+        objectId: slideId,
+        pageProperties: {
+          pageBackgroundFill: {
+            solidFill: { color: { rgbColor: { red: 0, green: 0, blue: 0 } } },
+          },
+        },
+        fields: 'pageBackgroundFill',
+      },
+    });
+
+    const layout = calcImageLayout(frame.width, frame.height);
+
+    requests.push({
+      createImage: {
+        objectId: imageId,
+        url:      frame.url,
+        elementProperties: {
+          pageObjectId: slideId,
+          size: {
+            width:  { magnitude: layout.w, unit: 'EMU' },
+            height: { magnitude: layout.h, unit: 'EMU' },
+          },
+          transform: {
+            scaleX: 1, scaleY: 1,
+            translateX: layout.x,
+            translateY: layout.y,
+            unit: 'EMU',
+          },
+        },
+      },
+    });
+
+    requests.push({
+      createShape: {
+        objectId:  captionId,
+        shapeType: 'TEXT_BOX',
+        elementProperties: {
+          pageObjectId: slideId,
+          size: {
+            width:  { magnitude: SLIDE_W,   unit: 'EMU' },
+            height: { magnitude: CAPTION_H, unit: 'EMU' },
+          },
+          transform: {
+            scaleX: 1, scaleY: 1,
+            translateX: 0,
+            translateY: SLIDE_H - CAPTION_H,
+            unit: 'EMU',
+          },
+        },
+      },
+    });
+
+    requests.push({ insertText: { objectId: captionId, insertionIndex: 0, text: frame.frameName } });
+
+    requests.push({
+      updateTextStyle: {
+        objectId: captionId,
+        style: {
+          foregroundColor: { opaqueColor: { rgbColor: { red: 0.76, green: 0.76, blue: 0.76 } } },
+          fontSize:   { magnitude: 10, unit: 'PT' },
+          fontFamily: 'Arial',
+        },
+        textRange: { type: 'ALL' },
+        fields: 'foregroundColor,fontSize,fontFamily',
+      },
+    });
+
+    requests.push({
+      updateParagraphStyle: {
+        objectId: captionId,
+        style:    { alignment: 'CENTER' },
+        textRange: { type: 'ALL' },
+        fields: 'alignment',
+      },
+    });
+
+    requests.push({
+      updateShapeProperties: {
+        objectId: captionId,
+        shapeProperties: {
+          shapeBackgroundFill: {
+            solidFill: {
+              color: { rgbColor: { red: 0, green: 0, blue: 0 } },
+              alpha: 0.55,
+            },
+          },
+        },
+        fields: 'shapeBackgroundFill',
+      },
+    });
+  });
+
+  return requests;
+}
+
+async function batchUpdatePresentation(presentationId, requests) {
+  const resp = await fetch(
+    'https://slides.googleapis.com/v1/presentations/' + presentationId + ':batchUpdate',
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Bearer ' + state.accessToken,
+        'Content-Type':  'application/json',
+      },
+      body: JSON.stringify({ requests }),
+    }
+  );
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(function() { return {}; });
+    throw new Error('Could not build slides: ' + (err.error && err.error.message ? err.error.message : resp.statusText));
+  }
+
+  return resp.json();
+}
+
+// =============================================================================
+// POWERPOINT DOWNLOAD  (Slides mode)
+// =============================================================================
+
+async function downloadAsPptx() {
+  if (!state.presentationId || !state.accessToken) return;
+
+  const title = dom.deckTitle.value.trim() || 'Untitled Deck';
+  dom.pptxBtn.textContent = 'Downloading…';
+  dom.pptxBtn.disabled    = true;
+
+  try {
+    const resp = await fetch(
+      'https://www.googleapis.com/drive/v3/files/' + state.presentationId + '/export' +
+      '?mimeType=application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      { headers: { 'Authorization': 'Bearer ' + state.accessToken } }
+    );
+
+    if (!resp.ok) {
+      const err = await resp.json().catch(function() { return {}; });
+      throw new Error((err.error && err.error.message) ? err.error.message : resp.statusText);
+    }
+
+    const blob   = await resp.blob();
+    const url    = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href     = url;
+    anchor.download = title + '.pptx';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+
+    dom.pptxBtn.textContent = 'Downloaded!';
+    setTimeout(function() {
+      dom.pptxBtn.textContent = 'Download as PowerPoint';
+      dom.pptxBtn.disabled    = false;
+    }, 2000);
+
+  } catch (err) {
+    dom.pptxBtn.textContent = 'Download as PowerPoint';
+    dom.pptxBtn.disabled    = false;
+    showError('PowerPoint Export', err.message);
+  }
+}
+
+// =============================================================================
+// GOOGLE DRIVE FOLDER
+// =============================================================================
+
+async function ensureDriveFolder() {
+  if (state.folderId) return state.folderId;
+
+  const name = state.fileName || 'MAKE + GOOGLE EXPORT';
+
+  const resp = await fetch('https://www.googleapis.com/drive/v3/files', {
+    method: 'POST',
+    headers: {
+      'Authorization': 'Bearer ' + state.accessToken,
+      'Content-Type':  'application/json',
+    },
+    body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder' }),
+  });
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(function() { return {}; });
+    throw new Error('Could not create Drive folder: ' + (err.error && err.error.message ? err.error.message : resp.statusText));
+  }
+
+  const data = await resp.json();
+  state.folderId = data.id;
+
+  parent.postMessage({ pluginMessage: { type: 'SAVE_PREFS', folderId: data.id } }, '*');
+
+  return data.id;
+}
+
+async function moveToFolder(fileId, folderId) {
+  const resp = await fetch(
+    'https://www.googleapis.com/drive/v3/files/' + fileId + '?addParents=' + folderId + '&fields=id',
+    {
+      method: 'PATCH',
+      headers: {
+        'Authorization': 'Bearer ' + state.accessToken,
+        'Content-Type':  'application/json',
+      },
+      body: '{}',
+    }
+  );
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(function() { return {}; });
+    throw new Error((err.error && err.error.message) ? err.error.message : resp.statusText);
+  }
+}
+
+// =============================================================================
+// EXPORT FLOWS
+// =============================================================================
+
+async function runExport() {
+  state.exportedFrames = [];
+  state.imgbbUrls      = [];
+
+  // ── Step 1: Google OAuth ─────────────────────────────────────────────────
+  if (!state.accessToken) {
+    setPhase('signing-in');
+    try {
+      state.accessToken = await requestGoogleToken();
+      renderAuthUI();
+    } catch (err) {
+      showError('Google Sign-In', err.message);
+      return;
+    }
+  }
+
+  // ── Step 2: Request PNG exports from code.js ─────────────────────────────
+  setPhase('exporting');
+  setProgress('Exporting frames from Figma…', 0, state.frames.length, '');
+
+  parent.postMessage(
+    { pluginMessage: { type: 'EXPORT_FRAMES', frameIds: state.frames.map(function(f) { return f.id; }), scale: state.exportScale } },
+    '*'
+  );
+}
+
+// Called once all frames arrive via EXPORT_COMPLETE — branches on mode.
+async function onExportComplete() {
+  if (state.exportMode === 'slides') {
+    await onExportCompleteSlides();
+  } else {
+    await onExportCompleteDrive();
+  }
+}
+
+async function onExportCompleteSlides() {
+  const frames = state.exportedFrames;
+
+  // ── Step 3: Upload images to ImgBB ───────────────────────────────────────
+  setPhase('uploading');
+
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i];
+    setProgress('Uploading image ' + (i + 1) + ' of ' + frames.length + '…', i, frames.length, frame.frameName);
+
+    try {
+      const base64 = uint8ToBase64(frame.bytes);
+      const url    = await uploadToImgBB(base64, frame.frameName);
+      state.imgbbUrls.push({ frameName: frame.frameName, width: frame.width, height: frame.height, url });
+    } catch (err) {
+      showError('Image upload (' + frame.frameName + ')', err.message);
+      return;
+    }
+  }
+
+  setProgress('Uploading image ' + frames.length + ' of ' + frames.length + '…', frames.length, frames.length, '');
+
+  // ── Step 4: Create presentation ──────────────────────────────────────────
+  setPhase('building');
+  const title = dom.deckTitle.value.trim() || 'Untitled Deck';
+  setProgress('Creating presentation…', 0, 3, title);
+
+  let presentationId, firstSlideId;
+  try {
+    ({ presentationId, firstSlideId } = await createPresentation(title));
+  } catch (err) {
+    showError('Create Presentation', err.message);
+    return;
+  }
+
+  // ── Step 5: Populate slides ───────────────────────────────────────────────
+  setProgress('Building slides…', 1, 3, 'Adding ' + state.imgbbUrls.length + ' slides…');
+
+  try {
+    await batchUpdatePresentation(presentationId, buildBatchRequests(firstSlideId, state.imgbbUrls));
+  } catch (err) {
+    showError('Build Slides', err.message);
+    return;
+  }
+
+  // ── Step 6: Move deck to Drive folder ─────────────────────────────────────
+  setProgress('Organising in Drive…', 2, 3, '');
+
+  let folderId = null;
+  try {
+    folderId = await ensureDriveFolder();
+    await moveToFolder(presentationId, folderId);
+  } catch (err) {
+    console.warn('Drive folder error:', err.message);
+    folderId = null;
+  }
+
+  // ── Step 7: Done ──────────────────────────────────────────────────────────
+  setProgress('Done!', 3, 3, '');
+
+  const deckUrl   = 'https://docs.google.com/presentation/d/' + presentationId + '/edit';
+  const folderUrl = folderId ? 'https://drive.google.com/drive/folders/' + folderId : '';
+
+  state.deckUrl        = deckUrl;
+  state.folderUrl      = folderUrl;
+  state.presentationId = presentationId;
+
+  dom.doneTitle.textContent     = 'Deck created!';
+  dom.doneSlidesBlock.style.display = '';
+  dom.doneDriveBlock.style.display  = 'none';
+
+  dom.doneSlidesUrl.textContent = deckUrl;
+  dom.openDeckBtn.href          = deckUrl;
+
+  if (folderUrl) {
+    dom.doneSlidesFolder.textContent       = folderUrl;
+    dom.openSlidesFolderBtn.href           = folderUrl;
+    dom.slidesFolderBlock.style.display    = '';
+  }
+
+  setPhase('done');
+}
+
+async function onExportCompleteDrive() {
+  const frames = state.exportedFrames;
+  const total  = frames.length + 1;
+
+  setPhase('uploading');
+  setProgress('Creating Drive folder…', 0, total, '');
+
+  // ── Step 3: Ensure folder ─────────────────────────────────────────────────
+  let folderId;
+  try {
+    folderId = await ensureDriveFolder();
+  } catch (err) {
+    showError('Create Drive Folder', err.message);
+    return;
+  }
+
+  // ── Step 4: Upload each PNG ───────────────────────────────────────────────
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i];
+    setProgress('Uploading ' + (i + 1) + ' of ' + frames.length + '…', i + 1, total, frame.frameName);
+
+    try {
+      await uploadPngToDrive(frame.bytes, frame.frameName, folderId);
+    } catch (err) {
+      showError('Upload (' + frame.frameName + ')', err.message);
+      return;
+    }
+  }
+
+  // ── Step 5: Done ──────────────────────────────────────────────────────────
+  setProgress('Done!', total, total, '');
+
+  const folderUrl = 'https://drive.google.com/drive/folders/' + folderId;
+  state.folderUrl = folderUrl;
+
+  dom.doneTitle.textContent         = 'Exported to Drive!';
+  dom.doneSlidesBlock.style.display = 'none';
+  dom.doneDriveBlock.style.display  = '';
+
+  dom.doneDriveFolderUrl.textContent = folderUrl;
+  dom.openDriveFolderBtn.href        = folderUrl;
+
+  setPhase('done');
+}
+
+// =============================================================================
+// MESSAGE HANDLER — messages from code.js (Figma sandbox)
+// =============================================================================
+
+window.onmessage = function(event) {
+  const msg = event.data && event.data.pluginMessage;
+  if (!msg) return;
+
+  switch (msg.type) {
+
+    case 'PREFS_LOADED':
+      state.exportScale         = msg.exportScale !== null && msg.exportScale !== undefined ? msg.exportScale : 1;
+      state.folderId            = msg.folderId    !== null && msg.folderId    !== undefined ? msg.folderId    : null;
+      dom.scaleCheckbox.checked = state.exportScale === 2;
+      break;
+
+    case 'SELECTION_UPDATE':
+      state.frames   = msg.frames   || [];
+      state.fileName = msg.fileName || '';
+
+      if (!dom.deckTitle.value && state.fileName) {
+        dom.deckTitle.value = state.fileName;
+      }
+
+      if (state.phase === 'idle') {
+        renderFrameList();
+      }
+      break;
+
+    case 'FRAME_EXPORTED':
+      state.exportedFrames.push({
+        frameName: msg.frameName,
+        width:     msg.width,
+        height:    msg.height,
+        bytes:     msg.bytes,
+      });
+      setProgress(
+        'Exporting frames from Figma…',
+        msg.index + 1,
+        msg.total,
+        msg.frameName + '  (' + (msg.index + 1) + ' of ' + msg.total + ')'
+      );
+      break;
+
+    case 'EXPORT_SKIP':
+      setProgress(
+        'Exporting frames from Figma…',
+        msg.index + 1,
+        msg.total,
+        'Skipped (frame no longer exists)  (' + (msg.index + 1) + ' of ' + msg.total + ')'
+      );
+      break;
+
+    case 'EXPORT_ERROR':
+      showError('Export frame (' + msg.frameName + ')', msg.error);
+      break;
+
+    case 'EXPORT_COMPLETE':
+      if (state.exportedFrames.length === 0) {
+        showError('Export', 'No frames were exported. They may have been deleted from the page.');
+        return;
+      }
+      onExportComplete();
+      break;
+  }
+};
+
+// =============================================================================
+// EVENT LISTENERS
+// =============================================================================
+
+dom.exportBtn.addEventListener('click', function() {
+  if (state.frames.length === 0) return;
+  runExport();
+});
+
+dom.modeSlides.addEventListener('click', function() {
+  if (state.exportMode === 'slides') return;
+  state.exportMode = 'slides';
+  renderModeUI();
+  renderFrameList();
+});
+
+dom.modeDrive.addEventListener('click', function() {
+  if (state.exportMode === 'drive') return;
+  state.exportMode = 'drive';
+  renderModeUI();
+  renderFrameList();
+});
+
+dom.scaleCheckbox.addEventListener('change', function() {
+  state.exportScale = dom.scaleCheckbox.checked ? 2 : 1;
+  parent.postMessage({ pluginMessage: { type: 'SAVE_PREFS', exportScale: state.exportScale } }, '*');
+});
+
+dom.pptxBtn.addEventListener('click', downloadAsPptx);
+
+// Copy Slides deck URL
+dom.copyLinkBtn.addEventListener('click', function() {
+  copyToClipboard(state.deckUrl, dom.copyLinkBtn, 'Copy Link');
+});
+
+// Copy folder URL from Slides done screen
+dom.copySlidesFolderBtn.addEventListener('click', function() {
+  copyToClipboard(state.folderUrl, dom.copySlidesFolderBtn, 'Copy Link');
+});
+
+// Copy folder URL from Drive done screen
+dom.copyDriveFolderBtn.addEventListener('click', function() {
+  copyToClipboard(state.folderUrl, dom.copyDriveFolderBtn, 'Copy Link');
+});
+
+function copyToClipboard(url, btn, resetLabel) {
+  if (!url) return;
+  (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject())
+    .catch(function() {
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      ta.style.cssText = 'position:fixed;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    })
+    .finally(function() {
+      btn.textContent = 'Copied!';
+      setTimeout(function() { btn.textContent = resetLabel; }, 2000);
+    });
+}
+
+dom.exportAnotherBtn.addEventListener('click', function() {
+  state.deckUrl        = '';
+  state.folderUrl      = '';
+  state.exportedFrames = [];
+  state.imgbbUrls      = [];
+  dom.slidesFolderBlock.style.display = 'none';
+  setPhase('idle');
+  renderFrameList();
+  renderAuthUI();
+});
+
+dom.retryBtn.addEventListener('click', function() {
+  setPhase('idle');
+  renderFrameList();
+  renderAuthUI();
+});
+
+// =============================================================================
+// INITIALISE
+// =============================================================================
+
+renderFrameList();
+renderAuthUI();
+renderModeUI();
+
+parent.postMessage({ pluginMessage: { type: 'UI_READY' } }, '*');
+</script>
+</body>
+</html>
